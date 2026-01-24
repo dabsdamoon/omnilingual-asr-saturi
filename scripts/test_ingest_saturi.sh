@@ -3,6 +3,16 @@ set -e
 
 # Test script with sampling to debug ingestion issues
 
+# Setup logging
+LOG_DIR="/mnt/c/Users/dabsd/projects/project-stt/omnilingual-asr/logs"
+mkdir -p "$LOG_DIR"
+LOG_FILE="$LOG_DIR/test_ingest_saturi_$(date +%Y%m%d_%H%M%S).log"
+
+# Redirect all output to both terminal and log file
+exec > >(tee -a "$LOG_FILE") 2>&1
+
+echo "Log file: $LOG_FILE"
+
 REPO_ROOT=$(pwd)
 WORKFLOW_DIR="$REPO_ROOT/workflows/dataprep"
 SCRIPT_PATH="$WORKFLOW_DIR/fast_import_custom_data.py"
@@ -17,7 +27,7 @@ FINAL_TEST_DIR="/mnt/d/datasets/saturi/processed_test"
 SAMPLE_MANIFEST="/tmp/val_sample.tsv"
 
 # Sample size for testing
-SAMPLE_SIZE=100
+SAMPLE_SIZE=10000
 
 echo "================================================================"
 echo "Creating sampled manifest for testing..."

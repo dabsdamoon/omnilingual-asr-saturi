@@ -187,6 +187,7 @@ class Wav2Vec2AsrRecipe(TrainRecipe):
 
                 # validation specific settings
                 task_config.batch_shuffle_window = 1
+                task_config.example_shuffle_window = 1
                 task_config.seed = config.common.seed + 1
                 storage_config.sync_mode = SyncMode.UNTIL_LAST
 

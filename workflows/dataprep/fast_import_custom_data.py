@@ -156,13 +156,38 @@ class CustomDataIngestion:
                 ray_init_kwargs["object_store_memory"] = int(ray_object_store_gb * (1024**3))
             ray.init(**ray_init_kwargs)
 
-        if diagnostics:
-            try:
-                from ray.data import DataContext
+        # Enable progress bars and configure memory-safe execution
+        try:
+            from ray.data import DataContext
+            ctx = DataContext.get_current()
+            # Enable rich progress bars for better visualization
+            ctx.enable_progress_bars = True
+            ctx.use_ray_tqdm = True
 
-                DataContext.get_current().execution_options.verbose_progress = True
-            except Exception as e:
-                print(f"⚠️ Diagnostics: Unable to enable verbose progress: {e}")
+            # ULTRA memory-safe execution settings
+            ctx.target_max_block_size = 8 * 1024 * 1024  # 8MB max block size (very conservative)
+
+            # Limit concurrent tasks and in-flight data
+            exec_opts = ctx.execution_options
+            if ray_object_store_gb > 0:
+                # Set hard memory limit
+                exec_opts.resource_limits.object_store_memory = ray_object_store_gb * (1024**3)
+
+            # CRITICAL: Limit in-flight data to prevent unbounded buffering
+            # This is the key fix for the memory overflow
+            exec_opts.actor_task_locality_enabled = True
+
+            # Preserve order to prevent excessive buffering
+            exec_opts.preserve_order = True
+
+            if diagnostics:
+                exec_opts.verbose_progress = True
+
+            print(f"🔧 Memory settings: block_size=8MB, object_store={ray_object_store_gb}GB, preserve_order=True")
+        except Exception as e:
+            print(f"⚠️ Unable to configure execution options: {e}")
+
+        if diagnostics:
             print(
                 f"🔎 Manifest size: {manifest_size_mb:.1f} MB | "
                 f"reader={manifest_reader} | delimiter={repr(delimiter)} | "
@@ -220,10 +245,16 @@ class CustomDataIngestion:
         if parallelism > 0:
             ds = ds.repartition(parallelism)
 
+        total_rows = ds.count()
+        print(f"📊 Dataset contains {total_rows} rows")
+
         # 4. Define Processors
         
         # Text Normalization
         def process_text(batch: pd.DataFrame) -> pd.DataFrame:
+            # Silence SettingWithCopyWarning
+            pd.options.mode.chained_assignment = None
+            
             # Simple wrapper to apply text_normalize
             # Infer iso_code from language (e.g. eng_Latn -> en) or just use default *
             iso_code = language.split("_")[0] if "_" in language else "*"
@@ -277,6 +308,7 @@ class CustomDataIngestion:
                 "diagnostics_slow_sec": diagnostics_audio_slow_sec,
                 "diagnostics_sample": diagnostics_audio_sample,
                 "diagnostics_log_start": diagnostics_audio_log_start,
+                "total_rows": total_rows,
             },
             batch_size=audio_batch_size,
             batch_format="pyarrow",

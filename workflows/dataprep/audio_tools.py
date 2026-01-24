@@ -11,6 +11,7 @@ This module provides utilities for processing audio data in PyArrow tables,
 including audio decoding, resampling, format conversion, and batch processing.
 """
 
+import gc
 import io
 import time
 from typing import Any, Dict, List
@@ -82,6 +83,7 @@ class AudioTableProcessor:
         diagnostics_slow_sec: float = 0.0,
         diagnostics_sample: int = 0,
         diagnostics_log_start: bool = False,
+        total_rows: int = 0,
     ):
         self.audio_decoder = AudioDecoder(dtype=torch.float32)
         self.file_mapper = FileMapper(cached_fd_count=200)
@@ -94,7 +96,9 @@ class AudioTableProcessor:
         self.diagnostics_slow_sec = diagnostics_slow_sec
         self.diagnostics_sample = diagnostics_sample
         self.diagnostics_log_start = diagnostics_log_start
+        self.total_rows = total_rows
         self._batch_idx = 0
+        self._processed_rows = 0
 
     def _post_process(self, data: Dict[str, Any] | None) -> Dict[str, Any] | None:
         """
@@ -234,6 +238,8 @@ class AudioTableProcessor:
         table = table.flatten()
         self._batch_idx += 1
         batch_idx = self._batch_idx
+        num_rows = len(table)
+        self._processed_rows += num_rows
 
         col_type = table[self.audio_column].type
         seqs = table[self.audio_column].to_pandas().to_list()
@@ -243,8 +249,13 @@ class AudioTableProcessor:
             sample_items = None
             if self.diagnostics_sample > 0 and is_path:
                 sample_items = seqs[: self.diagnostics_sample]
+            
+            progress_str = f"{self._processed_rows}"
+            if self.total_rows > 0:
+                progress_str += f"/{self.total_rows}"
+                
             print(
-                f"🔎 Audio batch start idx={batch_idx} rows={len(table)} sample={sample_items}"
+                f"🔎 Audio batch start idx={batch_idx} progress={progress_str} rows={num_rows} sample={sample_items}"
             )
 
         start_time = time.time()
@@ -277,8 +288,13 @@ class AudioTableProcessor:
                 sample_items = None
                 if self.diagnostics_sample > 0 and is_path:
                     sample_items = seqs[: self.diagnostics_sample]
+                
+                progress_str = f"{self._processed_rows}"
+                if self.total_rows > 0:
+                    progress_str += f"/{self.total_rows}"
+
                 print(
-                    f"🔎 Audio batch done idx={batch_idx} rows={len(table)} "
+                    f"🔎 Audio batch done idx={batch_idx} progress={progress_str} rows={num_rows} "
                     f"sec={elapsed:.1f} sample={sample_items}"
                 )
 
@@ -289,6 +305,14 @@ class AudioTableProcessor:
         table = table.append_column(
             "audio_size", pa.array(audio_sizes, type=pa.int64())
         ).append_column("audio_bytes", pa.array(audio_bytes, type=pa.list_(pa.int8())))
+
+        # Force garbage collection to release memory between batches
+        del audio_waveforms
+        del audio_bytes
+        del audio_sizes
+        del seqs
+        gc.collect()
+
         return table
 
 

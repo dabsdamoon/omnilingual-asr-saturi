@@ -1,0 +1,60 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# All rights reserved.
+#
+# This source code is licensed under the BSD-style license found in the
+# LICENSE file in the root directory of this source tree.
+
+# AUDIO LOGGING TEST configuration for Korean Saturi (dialect) dataset
+# 50 steps with frequent validation to test TensorBoard audio logging
+
+model:
+  name: "omniASR_CTC_300M_v2"
+
+dataset:
+  name: "saturi_korean"
+  train_split: "dev"
+  valid_split: "dev"
+  storage_mode: "MIXTURE_PARQUET"
+  task_mode: "ASR"
+  mixture_parquet_storage_config:
+    dataset_summary_path: "/mnt/d/datasets/saturi/minimal_test/saturi/language_distribution_0.tsv"
+    beta_corpus: 0.5
+    beta_language: 0.5
+    fragment_loading:
+      cache: False
+      nb_prefetch: 1
+      num_parallel_fragments: 1
+  asr_task_config:
+     max_audio_len: 160_000
+     max_num_elements: 320_000
+     batch_size: 1
+     batch_shuffle_window: 1
+     normalize_audio: true
+     example_shuffle_window: 10
+     num_prefetch: 1
+     drop_remainder: true
+
+tokenizer:
+  name: "omniASR_tokenizer_written_v2"
+
+optimizer:
+  config:
+    lr: 1e-05
+
+trainer:
+  freeze_encoder_for_n_steps: 0
+  mixed_precision:
+    dtype: "torch.bfloat16"
+  grad_accumulation:
+    num_batches: 4
+
+regime:
+  num_steps: 50  # Short test run
+  validate_every_n_steps: 10  # Validate frequently to test audio logging
+  validate_after_n_steps: 10
+  checkpoint_every_n_steps: 50  # Must be multiple of validate_every_n_steps
+  checkpoint_after_n_steps: 50
+  publish_metrics_every_n_steps: 10
+  publish_metrics_after_n_steps: 10
+  keep_last_n_checkpoints: 1
+  keep_best_n_checkpoints: 1

@@ -21,6 +21,11 @@ from fairseq2.nn.utils.padding import pad_seqs
 from fairseq2.recipe.base import RecipeContext
 from torch import Tensor
 
+try:
+    from torch.utils.tensorboard import SummaryWriter
+except ImportError:
+    SummaryWriter = None  # type: ignore
+
 from omnilingual_asr.models.wav2vec2_llama.beamsearch import (
     Wav2Vec2LlamaBeamSearchSeq2SeqGenerator,
 )
@@ -42,6 +47,10 @@ class WerCalculator:
     _hyp_output_stream: TextIO | None
     _wer_key: str = "wer"
     _uer_key: str = "uer"
+    _tensorboard_writer: SummaryWriter | None
+    _validation_step: int
+    _max_audio_samples: int
+    _audio_logged: bool
 
     def __init__(
         self,
@@ -50,12 +59,16 @@ class WerCalculator:
         blank_label: int = 0,
         ref_output_stream: TextIO | None = None,
         hyp_output_stream: TextIO | None = None,
+        tensorboard_writer: SummaryWriter | None = None,
+        max_audio_samples: int = 5,
     ) -> None:
         """
         :param tokenizer: The tokenizer to encode target text.
         :param blank_label: The blank label in logits.
         :param ref_output_stream: The output stream to dump references.
         :param hyp_output_stream: The output stream to dump hypotheses.
+        :param tensorboard_writer: TensorBoard writer for audio logging.
+        :param max_audio_samples: Maximum number of audio samples to log per validation.
         """
         self._text_decoder = tokenizer.create_decoder(skip_special_tokens=True)
 
@@ -69,6 +82,10 @@ class WerCalculator:
         self._blank_label = blank_label
         self._ref_output_stream = ref_output_stream
         self._hyp_output_stream = hyp_output_stream
+        self._tensorboard_writer = tensorboard_writer
+        self._validation_step = 0
+        self._max_audio_samples = max_audio_samples
+        self._audio_logged = False
 
     @classmethod
     def from_context(cls, context: RecipeContext) -> "WerCalculator":
@@ -100,14 +117,23 @@ class WerCalculator:
                 hyp_fp = file_system.open_text(hyp_file, mode=FileMode.WRITE)
             except OSError as ex:
                 raise_operational_system_error(ex)
+            
+            # Create TensorBoard writer for audio logging
+            tb_writer = None
+            if SummaryWriter is not None:
+                tb_dir = context.output_dir.joinpath("tb/valid")
+                tb_writer = SummaryWriter(str(tb_dir))
         else:
             ref_fp = None
             hyp_fp = None
+            tb_writer = None
 
         return cls(
             tokenizer=context.default_tokenizer,
             ref_output_stream=ref_fp,  # type: ignore
             hyp_output_stream=hyp_fp,  # type: ignore
+            tensorboard_writer=tb_writer,
+            max_audio_samples=5,
         )
 
     def compute_wer(
@@ -170,6 +196,11 @@ class WerCalculator:
                 for hyp in hyps:
                     self._hyp_output_stream.write(hyp + "\n")
                 self._hyp_output_stream.flush()
+            
+            # Log audio samples to TensorBoard
+            if self._tensorboard_writer is not None and SummaryWriter is not None:
+                self._log_audio_to_tensorboard(batch, refs, hyps)
+                
         except OSError as ex:
             raise InternalError(
                 "The generator output cannot be written. See the nested exception for details."
@@ -192,12 +223,84 @@ class WerCalculator:
 
         # (N, S), (N, S)
         return pad_seqs(hyp_seqs, pad_value=self._pad_idx)
+    
+    def _log_audio_to_tensorboard(
+        self,
+        batch: Seq2SeqBatch,
+        refs: List[str],
+        hyps: List[str],
+    ) -> None:
+        """Log audio samples and transcriptions to TensorBoard with space optimization.
+        
+        Optimization strategy:
+        1. First validation: Log audio + reference text (audio logged ONCE only)
+        2. Subsequent validations: Log only hypothesis text (saves disk space)
+        
+        This allows viewers to see model improvement over time without storing
+        redundant audio data. Audio samples remain fixed across validations since
+        validation batches are not shuffled.
+        
+        Args:
+            batch: Input batch containing audio sequences
+            refs: Reference transcriptions (ground truth)
+            hyps: Hypothesis transcriptions (model predictions)
+        """
+        if self._tensorboard_writer is None:
+            return
+        
+        audio_seqs = batch.source_seqs
+        audio_lens = batch.source_seq_lens
+        
+        num_samples = min(self._max_audio_samples, audio_seqs.size(0))
+        
+        if not self._audio_logged:
+            for i in range(num_samples):
+                audio_len = audio_lens[i]
+                audio = audio_seqs[i, :audio_len]
+                
+                audio = audio.detach().cpu().float()
+                
+                audio_max = audio.abs().max()
+                if audio_max > 1.0:
+                    audio = audio / audio_max
+                
+                if audio.dim() == 1:
+                    audio = audio.unsqueeze(0)
+                
+                tag_prefix = f"validation_audio/sample_{i}"
+                
+                self._tensorboard_writer.add_audio(
+                    f"{tag_prefix}/audio",
+                    audio,
+                    global_step=self._validation_step,
+                    sample_rate=16000,
+                )
+                
+                self._tensorboard_writer.add_text(
+                    f"{tag_prefix}/reference",
+                    refs[i],
+                    global_step=self._validation_step,
+                )
+            
+            self._audio_logged = True
+        
+        for i in range(num_samples):
+            tag_prefix = f"validation_audio/sample_{i}"
+            
+            self._tensorboard_writer.add_text(
+                f"{tag_prefix}/hypothesis",
+                hyps[i],
+                global_step=self._validation_step,
+            )
+        
+        self._validation_step += 1
 
     def process_metric_values(self, values: MutableMapping[str, object]) -> None:
         """Optional update of wer/uer metric values if they are already populated"""
         value = values.pop(self._wer_key, None)
         if value is not None:
             uer, wer = cast(tuple[Tensor, Tensor], value)
-            if uer >= 1.0 and wer >= 1.0:
-                values[self._uer_key] = uer
-                values[self._wer_key] = wer
+            # Always add WER/UER metrics regardless of value
+            # Previous bug: only added if >= 1.0, causing validation to fail when model improves
+            values[self._uer_key] = uer
+            values[self._wer_key] = wer

@@ -1,0 +1,1 @@
+python scripts/validate_parquet.py --save-audio --output-dir /mnt/d/datasets/saturi/results_test
