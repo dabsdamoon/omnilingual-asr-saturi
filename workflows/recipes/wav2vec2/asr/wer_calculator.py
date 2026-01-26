@@ -51,6 +51,7 @@ class WerCalculator:
     _validation_step: int
     _max_audio_samples: int
     _audio_logged: bool
+    _logged_this_validation: bool
 
     def __init__(
         self,
@@ -86,6 +87,7 @@ class WerCalculator:
         self._validation_step = 0
         self._max_audio_samples = max_audio_samples
         self._audio_logged = False
+        self._logged_this_validation = False
 
     @classmethod
     def from_context(cls, context: RecipeContext) -> "WerCalculator":
@@ -118,9 +120,9 @@ class WerCalculator:
             except OSError as ex:
                 raise_operational_system_error(ex)
             
-            # Create TensorBoard writer for audio logging
+            # Create TensorBoard writer for audio logging (only for dp.rank==0)
             tb_writer = None
-            if SummaryWriter is not None:
+            if SummaryWriter is not None and context.gangs.dp.rank == 0:
                 tb_dir = context.output_dir.joinpath("tb/valid")
                 tb_writer = SummaryWriter(str(tb_dir))
         else:
@@ -133,7 +135,7 @@ class WerCalculator:
             ref_output_stream=ref_fp,  # type: ignore
             hyp_output_stream=hyp_fp,  # type: ignore
             tensorboard_writer=tb_writer,
-            max_audio_samples=5,
+            max_audio_samples=2,
         )
 
     def compute_wer(
@@ -197,9 +199,10 @@ class WerCalculator:
                     self._hyp_output_stream.write(hyp + "\n")
                 self._hyp_output_stream.flush()
             
-            # Log audio samples to TensorBoard
-            if self._tensorboard_writer is not None and SummaryWriter is not None:
+            # Log audio samples to TensorBoard (only first batch per validation epoch)
+            if self._tensorboard_writer is not None and SummaryWriter is not None and not self._logged_this_validation:
                 self._log_audio_to_tensorboard(batch, refs, hyps)
+                self._logged_this_validation = True
                 
         except OSError as ex:
             raise InternalError(
@@ -294,6 +297,14 @@ class WerCalculator:
             )
         
         self._validation_step += 1
+
+    def on_validation_start(self) -> None:
+        """Reset the logging flag at the start of each validation epoch.
+        
+        This ensures that only the first batch of each validation run is logged to TensorBoard,
+        allowing us to track the same utterances over time.
+        """
+        self._logged_this_validation = False
 
     def process_metric_values(self, values: MutableMapping[str, object]) -> None:
         """Optional update of wer/uer metric values if they are already populated"""

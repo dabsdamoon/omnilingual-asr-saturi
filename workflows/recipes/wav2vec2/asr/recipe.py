@@ -189,7 +189,18 @@ class Wav2Vec2AsrRecipe(TrainRecipe):
                 task_config.batch_shuffle_window = 1
                 task_config.example_shuffle_window = 1
                 task_config.seed = config.common.seed + 1
-                storage_config.sync_mode = SyncMode.UNTIL_LAST
+                
+                # Create a copy of storage_config with validation-specific settings
+                # to prevent OOM during validation
+                import copy
+                valid_storage_config = copy.deepcopy(storage_config)
+                valid_storage_config.sync_mode = SyncMode.UNTIL_LAST
+                
+                # Reduce memory usage during validation by loading fewer fragments in parallel
+                if hasattr(valid_storage_config, 'fragment_loading'):
+                    valid_storage_config.fragment_loading.num_parallel_fragments = 1
+                    valid_storage_config.fragment_loading.nb_prefetch = 1
+                    valid_storage_config.fragment_loading.cache = False
 
                 valid_data_reader = dataset.create_reader(
                     split=split,
@@ -197,7 +208,7 @@ class Wav2Vec2AsrRecipe(TrainRecipe):
                     gangs=context.gangs,
                     dtype=config.trainer.mixed_precision.dtype,
                     num_accumulate=1,  # no accumulation during validation
-                    storage_config=storage_config,  # type: ignore
+                    storage_config=valid_storage_config,  # type: ignore
                     task_config=task_config,  # type: ignore
                 )
                 valid_data_readers.append(valid_data_reader)

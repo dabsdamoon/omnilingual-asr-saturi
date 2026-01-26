@@ -18,7 +18,7 @@ dataset:
   storage_mode: "MIXTURE_PARQUET"
   task_mode: "ASR"
   mixture_parquet_storage_config:
-    dataset_summary_path: "/mnt/d/datasets/saturi/train_dev_split/saturi/language_distribution_0.tsv"
+    dataset_summary_path: "/mnt/d/datasets/saturi/processed/saturi/language_distribution_0.tsv"
     beta_corpus: 0.5
     beta_language: 0.5
     fragment_loading:
@@ -58,4 +58,4 @@ regime:
   keep_last_n_checkpoints: 3
   keep_best_n_checkpoints: 2
   publish_metrics_every_n_steps: 100
-  publish_metrics_after_n_steps: 100
+  publish_metrics_after_n_steps: 0

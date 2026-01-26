@@ -50,6 +50,8 @@ class Wav2Vec2AsrCriterion:
 
     def prepare_metric_bag(self, metric_bag: MetricBag) -> None:
         add_asr_metrics(metric_bag)
+        if self._wer_calculator is not None:
+            self._wer_calculator.on_validation_start()
 
     def __call__(
         self,
